@@ -1,0 +1,128 @@
+services:
+  app:
+    build: .
+    image: apk-lens:local
+    volumes:
+      - job-data:/data
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8000"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=5g,mode=1777
+    mem_limit: 6g
+    cpus: 2
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+  worker:
+    image: apk-lens:local
+    build: .
+    command: ["python", "worker.py"]
+    environment:
+      SEMGREP_URL: http://semgrep:8000
+      SEMGREP_API_KEY: ${SEMGREP_API_KEY:-apk-lens-internal-semgrep-api}
+      MOBSF_URL: http://mobsf:8000
+      MOBSF_API_KEY: ${MOBSF_API_KEY:-apk-lens-internal-mobsf-api}
+      GHIDRA_CACHE_DIR: ${GHIDRA_CACHE_DIR:-/data/native-cache}
+      GHIDRA_PARALLELISM: ${GHIDRA_PARALLELISM:-1}
+      GHIDRA_CPUS: ${GHIDRA_CPUS:-2}
+      GHIDRA_ANALYSIS_TIMEOUT: ${GHIDRA_ANALYSIS_TIMEOUT:-240}
+      GHIDRA_TOOL_TIMEOUT: ${GHIDRA_TOOL_TIMEOUT:-600}
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - job-data:/data
+      - blutter-cache:/cache/blutter
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    mem_limit: ${WORKER_MEMORY:-6g}
+    cpus: ${WORKER_CPUS:-2}
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      semgrep:
+        condition: service_healthy
+      mobsf:
+        condition: service_healthy
+  semgrep:
+    build:
+      context: ./vendor/semgrep
+      dockerfile: Dockerfile.apklens
+      target: apk-lens-semgrep
+      args:
+        VCS_REF_HEAD_REVISION: c9ebd1a0ead40f81302c72d60cc73c444a4afe87
+      additional_contexts:
+        integration: ./security_scan
+    image: apk-lens-semgrep:1.178.0-local
+    environment:
+      SEMGREP_API_KEY: ${SEMGREP_API_KEY:-apk-lens-internal-semgrep-api}
+      DATA_DIR: /data
+    volumes:
+      - job-data:/data:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: ${SEMGREP_MEMORY:-3g}
+    cpus: ${SEMGREP_CPUS:-2}
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+  mobsf-init:
+    image: apk-lens-mobsf:4.5.4-local
+    build: ./vendor/mobsf
+    user: "0:0"
+    entrypoint: ["chown", "-R", "--no-dereference", "mobsf:mobsf", "/home/mobsf/.MobSF"]
+    volumes:
+      - mobsf-data:/home/mobsf/.MobSF
+    restart: "no"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      disable: true
+  mobsf:
+    build: ./vendor/mobsf
+    image: apk-lens-mobsf:4.5.4-local
+    depends_on:
+      mobsf-init:
+        condition: service_completed_successfully
+    environment:
+      MOBSF_API_KEY: ${MOBSF_API_KEY:-apk-lens-internal-mobsf-api}
+      MOBSF_ASYNC_ANALYSIS: "0"
+    volumes:
+      - mobsf-data:/home/mobsf/.MobSF
+    restart: unless-stopped
+    mem_limit: ${MOBSF_MEMORY:-6g}
+    cpus: ${MOBSF_CPUS:-2}
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 120s
+volumes:
+  job-data:
+  blutter-cache:
+  mobsf-data:
